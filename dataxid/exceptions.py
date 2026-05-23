@@ -79,3 +79,28 @@ class TrainingError(DataxidError):
 class APIError(DataxidError):
     """Unexpected server error."""
     pass
+
+
+class ConfigurationError(DataxidError):
+    """Invalid or unrecognized configuration parameters.
+
+    Raised when a :class:`ModelConfig` or :class:`Privacy` parameter
+    name is misspelled. Suggests the closest valid parameter name using
+    :mod:`difflib` to aid debugging.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        param: str | None = None,
+        invalid_key: str | None = None,
+        valid_keys: list[str] | None = None,
+        hint: str | None = None,
+        **kwargs,
+    ):
+        self.param = param
+        self.invalid_key = invalid_key
+        self.valid_keys = valid_keys or []
+        self.hint = hint
+        super().__init__(message, **kwargs)

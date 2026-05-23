@@ -10,12 +10,14 @@ Plain dicts are accepted for backwards-compatible ergonomics; see
 
 from __future__ import annotations
 
+import difflib
+import inspect
 import math
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from dataxid.encoder._ports import EncodingType
-from dataxid.exceptions import InvalidRequestError
+from dataxid.exceptions import ConfigurationError, InvalidRequestError
 
 RareStrategy = Literal["mask", "sample"]
 _RARE_STRATEGIES: tuple[str, ...] = ("mask", "sample")
@@ -330,6 +332,20 @@ class Privacy:
             )
 
 
+_VALID_MODEL_CONFIG_KEYS: frozenset[str] = frozenset([
+    "embedding_dim", "model_size", "batch_size", "max_epochs",
+    "early_stop_patience", "val_split", "privacy", "encoding_types",
+    "accumulation_steps", "learning_rate", "label_smoothing",
+    "embedding_dropout", "time_limit_seconds", "seed", "timeout",
+])
+
+
+def _suggest_key(key: str, candidates: list[str], n: int = 3) -> str | None:
+    """Return a spelling suggestion for *key* from *candidates*, or None."""
+    matches = difflib.get_close_matches(key, candidates, n=n, cutoff=0.6)
+    return matches[0] if matches else None
+
+
 @dataclass
 class ModelConfig:
     """
@@ -366,26 +382,44 @@ class ModelConfig:
     seed: int | None = None
     timeout: float = 14400.0
 
-    def __post_init__(self) -> None:
-        if self.model_size not in _MODEL_SIZES:
-            raise InvalidRequestError(
-                f"ModelConfig.model_size must be one of {_MODEL_SIZES}, "
-                f"got {self.model_size!r}",
-                param="model_size",
+    def __init__(self, **kwargs: object) -> None:
+        invalid_keys = set(kwargs) - _VALID_MODEL_CONFIG_KEYS
+        if invalid_keys:
+            # One error per invalid key is enough; report the first.
+            bad_key = next(iter(invalid_keys))
+            suggestion = _suggest_key(bad_key, sorted(_VALID_MODEL_CONFIG_KEYS))
+            valid_list = sorted(_VALID_MODEL_CONFIG_KEYS)
+            if suggestion:
+                hint = f"Did you mean '{suggestion}'?"
+            else:
+                hint = None
+            raise ConfigurationError(
+                f"Invalid parameter '{bad_key}'. {hint or 'Known parameters are:'} "
+                f"{valid_list}",
+                param=bad_key,
+                invalid_key=bad_key,
+                valid_keys=valid_list,
+                hint=hint,
             )
-        self._check_positive_int("embedding_dim", self.embedding_dim)
-        self._check_positive_int("batch_size", self.batch_size)
-        self._check_positive_int("max_epochs", self.max_epochs)
-        self._check_positive_int("accumulation_steps", self.accumulation_steps)
-        self._check_non_negative_int("early_stop_patience", self.early_stop_patience)
-        self._check_unit_interval_open("val_split", self.val_split)
-        self._check_unit_interval_closed_left("label_smoothing", self.label_smoothing)
-        self._check_unit_interval_closed_left("embedding_dropout", self.embedding_dropout)
-        self._check_non_negative_finite("time_limit_seconds", self.time_limit_seconds)
-        self._check_positive_finite("timeout", self.timeout)
-        if self.learning_rate is not None:
-            self._check_positive_finite("learning_rate", self.learning_rate)
-        _validate_encoding_types(self.encoding_types, "encoding_types")
+        # Set defaults then overlay supplied kwargs
+        object.__setattr__(self, "embedding_dim", 64)
+        object.__setattr__(self, "model_size", "medium")
+        object.__setattr__(self, "batch_size", 256)
+        object.__setattr__(self, "max_epochs", 100)
+        object.__setattr__(self, "early_stop_patience", 4)
+        object.__setattr__(self, "val_split", 0.1)
+        object.__setattr__(self, "privacy", Privacy())
+        object.__setattr__(self, "encoding_types", None)
+        object.__setattr__(self, "accumulation_steps", 1)
+        object.__setattr__(self, "learning_rate", None)
+        object.__setattr__(self, "label_smoothing", 0.0)
+        object.__setattr__(self, "embedding_dropout", 0.5)
+        object.__setattr__(self, "time_limit_seconds", 0.0)
+        object.__setattr__(self, "seed", None)
+        object.__setattr__(self, "timeout", 14400.0)
+        for k, v in kwargs.items():
+            object.__setattr__(self, k, v)
+        self.__post_init__()
 
     @staticmethod
     def _check_positive_int(name: str, value: object) -> None:
@@ -457,6 +491,27 @@ class ModelConfig:
                 param=name,
             )
 
+    def __post_init__(self) -> None:
+        if self.model_size not in _MODEL_SIZES:
+            raise InvalidRequestError(
+                f"ModelConfig.model_size must be one of {_MODEL_SIZES}, "
+                f"got {self.model_size!r}",
+                param="model_size",
+            )
+        self._check_positive_int("embedding_dim", self.embedding_dim)
+        self._check_positive_int("batch_size", self.batch_size)
+        self._check_positive_int("max_epochs", self.max_epochs)
+        self._check_positive_int("accumulation_steps", self.accumulation_steps)
+        self._check_non_negative_int("early_stop_patience", self.early_stop_patience)
+        self._check_unit_interval_open("val_split", self.val_split)
+        self._check_unit_interval_closed_left("label_smoothing", self.label_smoothing)
+        self._check_unit_interval_closed_left("embedding_dropout", self.embedding_dropout)
+        self._check_non_negative_finite("time_limit_seconds", self.time_limit_seconds)
+        self._check_positive_finite("timeout", self.timeout)
+        if self.learning_rate is not None:
+            self._check_positive_finite("learning_rate", self.learning_rate)
+        _validate_encoding_types(self.encoding_types, "encoding_types")
+
     def to_dict(self) -> dict:
         """Serialize to a plain dict."""
         data = dict(self.__dict__)
@@ -498,6 +553,8 @@ def _resolve_config(config: dict | ModelConfig | None) -> ModelConfig:
                 )
         try:
             return ModelConfig(**data)
+        except ConfigurationError:
+            raise
         except TypeError as exc:
             raise InvalidRequestError(
                 f"config contains an unknown field: {exc}",
